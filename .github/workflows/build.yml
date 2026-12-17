@@ -1,12 +1,18 @@
-# Builds the Wii app with the official devkitPro image and uploads the SD card folder.
+# Builds the Wii app with the official devkitPro image.
 # Alex approved GitHub builds on 2026-12-17 because the toolchain download is blocked
 # in the command-line build environment (exception to kass rule 8).
+# Outputs:
+#   - artifact "wiikubb-sd-card": the apps/wiikubb folder for the SD card
+#   - pre-release "dev-latest" (dev branch only): wiikubb.dol as a plain file for Dolphin
 name: Build Wii app
 
 on:
   push:
     branches: [dev, main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,3 +29,19 @@ jobs:
         with:
           name: wiikubb-sd-card
           path: dist/
+      - name: Publish wiikubb.dol for Dolphin (dev-latest pre-release)
+        if: github.ref == 'refs/heads/dev'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dev-latest
+          target_commitish: ${{ github.sha }}
+          name: Dev build (latest dev commit)
+          prerelease: true
+          make_latest: false
+          body: |
+            Automatic build of the dev branch, commit ${{ github.sha }}.
+            wiikubb.dol: open directly in Dolphin (File > Open).
+            wiikubb-sd-card.zip: unzip onto the Wii's SD card.
+            Not confirmed on real hardware unless docs/TASKS.md says so.
+          files: |
+            wiikubb.dol
