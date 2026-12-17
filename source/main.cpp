@@ -1,13 +1,17 @@
 /*
  * Wii Kubb - Step 2: playable 1v1 with Bullet Physics.
  *
- * Controls (the attacking team's controller, see port_for_team):
+ * Controls (the controlling team's controller, see port_for_team):
  *   GameCube: stick left/right = aim, stick up/down = arc (higher/flatter),
- *             L / R triggers = walk along your baseline,
+ *             L / R triggers = walk along your throwing line,
+ *             X = switch baseline / advantage line,
  *             A = start power meter, A again = throw, START = quit
+ *             Raising: stick left/right = pick end, A = raise, B = raise all
+ *             Punishment kubb: stick moves the marker, A = place
  *   Wiimote (held upright): D-pad left/right = aim, D-pad up/down = arc,
- *             - / + = walk along your baseline,
+ *             - / + = walk along your throwing line, 1 = baseline / advantage line,
  *             A = start power meter, A again = throw, HOME = quit
+ *             Raising: D-pad left/right = pick end, A = raise, B = raise all
  *
  * Mirrored concepts (kass rule 10):
  *   - Team vs port: TEAM_A uses port 1, TEAM_B uses port 2. If nothing is
@@ -192,7 +196,7 @@ static int port_for_team(int team) {
 }
 
 static Input read_input(int port) {
-	Input in = { 0, 0, 0, false };
+	Input in = { 0, 0, 0, false, false, false };
 	s8 sx = PAD_StickX(port), sy = PAD_StickY(port);
 	u32 gh = PAD_ButtonsHeld(port), gd = PAD_ButtonsDown(port);
 	u32 wh = WPAD_ButtonsHeld(port), wd = WPAD_ButtonsDown(port);
@@ -207,6 +211,8 @@ static Input read_input(int port) {
 	if (wh & WPAD_BUTTON_MINUS) in.move_axis -= 1;
 	if (wh & WPAD_BUTTON_PLUS) in.move_axis += 1;
 	in.press_a = (gd & PAD_BUTTON_A) || (wd & WPAD_BUTTON_A);
+	in.press_b = (gd & PAD_BUTTON_B) || (wd & WPAD_BUTTON_B);
+	in.press_x = (gd & PAD_BUTTON_X) || (wd & WPAD_BUTTON_1);
 	if (in.aim_axis > 1) in.aim_axis = 1;
 	if (in.aim_axis < -1) in.aim_axis = -1;
 	if (in.arc_axis > 1) in.arc_axis = 1;
@@ -226,11 +232,19 @@ static void update_camera(const KubbGame &g, f32 t) {
 	guVector eye, at;
 	V3 h = g.aim_heading();
 	f32 k = 0.12f;
-	if (g.phase == PH_FLIGHT && g.active_baton()) {
-		V3 b = g.position(g.active_baton());
+	if (g.phase == PH_FLIGHT && g.active_body()) {
+		V3 b = g.position(g.active_body());
 		eye.x = b.x - h.x * 2.8f; eye.y = 1.4f; eye.z = b.z - h.z * 2.8f;
 		at.x = b.x + h.x * 2; at.y = 0.2f; at.z = b.z + h.z * 2;
 		k = 0.08f;
+	} else if (g.phase == PH_RAISE || g.phase == PH_PUNISH) {
+		/* Look down on the defender's half from behind the defender's baseline. */
+		int d = g.defender();
+		V3 f = g.cursor;
+		if (g.phase == PH_RAISE && g.raise_target()) f = g.position(g.raise_target()->body);
+		f32 dir = KubbGame::team_dir(d);
+		eye.x = f.x; eye.y = 2.2f; eye.z = f.z - dir * 2.0f;
+		at.x = f.x; at.y = 0; at.z = f.z;
 	} else if (g.phase == PH_GAME_OVER) {
 		eye.x = sinf(t * 0.3f) * 6; eye.y = 3; eye.z = cosf(t * 0.3f) * 6;
 		at.x = 0; at.y = 0.2f; at.z = 0;
@@ -252,12 +266,16 @@ static void draw_piece(const KubbGame &g, const Piece &p, bool king) {
 	if (!p.active) return;
 	load_model(g.pose(p.body));
 	if (king) {
-		box(p.w, p.h, p.w, 225, 185, 120);
-		/* crown band, drawn in the same model space */
+		/* Body plus a darker crown, together exactly KING_H tall like the physics box. */
+		const f32 crown = 0.04f;
+		Pose bp = g.pose(p.body);
+		for (int r = 0; r < 3; r++) bp.m[r][3] -= bp.m[r][1] * (crown / 2);
+		load_model(bp);
+		box(p.w, p.h - crown, p.w, 225, 185, 120);
 		Pose cp = g.pose(p.body);
-		for (int r = 0; r < 3; r++) cp.m[r][3] += cp.m[r][1] * (p.h / 2 + 0.02f);
+		for (int r = 0; r < 3; r++) cp.m[r][3] += cp.m[r][1] * ((p.h - crown) / 2);
 		load_model(cp);
-		box(p.w * 0.6f, 0.04f, p.w * 0.6f, 150, 105, 55);
+		box(p.w * 0.6f, crown, p.w * 0.6f, 150, 105, 55);
 	} else {
 		box(p.w, p.h, p.w, 205, 165, 105);
 	}
@@ -272,6 +290,38 @@ static void draw_aim_guide(const KubbGame &g) {
 		f32 d = 0.3f + i * 0.35f;
 		f32 x = rp.x + h.x * d, z = rp.z + h.z * d;
 		flat_quad(x - 0.03f, z - 0.03f, x + 0.03f, z + 0.03f, 0.006f, c[0], c[1], c[2], 200);
+	}
+}
+
+/* Stakes, advantage line, raise footprints and the punishment marker. */
+static void draw_stakes_and_markers(const KubbGame &g) {
+	for (int i = 0; i < NUM_STAKES; i++) {
+		V3 p = KubbGame::stake_pos(i);
+		Pose sp = { { { 1, 0, 0, p.x }, { 0, 1, 0, STAKE_H / 2 }, { 0, 0, 1, p.z } } };
+		load_model(sp);
+		cylinder(STAKE_R, STAKE_H, 235, 235, 225);
+	}
+	load_world();
+	if (!g.tossing && g.has_advantage && (g.phase == PH_AIM || g.phase == PH_METER)) {
+		const u8 *c = TEAM_COLOR[g.attacker];
+		u8 a = g.use_advantage && !g.must_throw_from_baseline() ? 230 : 90;
+		flat_quad(-PITCH_HALF_WID, g.advantage_z - 0.015f, PITCH_HALF_WID, g.advantage_z + 0.015f, 0.007f, c[0], c[1], c[2], a);
+	}
+	if (g.phase == PH_RAISE && g.raise_target()) {
+		Footprint fp[2];
+		g.footprints(*g.raise_target(), fp);
+		const u8 *c = TEAM_COLOR[g.defender()];
+		for (int s = 0; s < 2; s++) {
+			if (!fp[s].valid) continue;
+			f32 r = (s == g.raise_choice) ? 0.06f : 0.035f;
+			u8 a = (s == g.raise_choice) ? 240 : 120;
+			flat_quad(fp[s].pos.x - r, fp[s].pos.z - r, fp[s].pos.x + r, fp[s].pos.z + r, 0.008f, c[0], c[1], c[2], a);
+		}
+	}
+	if (g.phase == PH_PUNISH) {
+		bool ok = g.punish_spot_ok(g.cursor);
+		f32 r = 0.05f;
+		flat_quad(g.cursor.x - r, g.cursor.z - r, g.cursor.x + r, g.cursor.z + r, 0.008f, ok ? 60 : 230, ok ? 220 : 50, 60, 230);
 	}
 }
 
@@ -301,15 +351,24 @@ static void draw_hud(const KubbGame &g, f32 frame_ms, f32 budget_ms) {
 		bool att = (g.attacker == t);
 		if (att) hud_rect(x - 4, 26, 118, 52, 255, 255, 255, 220);
 		hud_rect(x, 30, 110, 22, c[0], c[1], c[2]);
-		for (int i = 0; i < KUBBS_PER_TEAM; i++) {
-			bool up = g.kubbs[t][i].active && !g.kubbs[t][i].toppled;
-			hud_rect(x + 4 + i * 21, 56, 14, 18, up ? 205 : 60, up ? 165 : 50, up ? 105 : 40);
-		}
+		/* One block per kubb this team still has to defend (baseline + field). */
+		int n = g.standing_kubbs(t);
+		for (int i = 0; i < n; i++) hud_rect(x + 2 + i * 11, 56, 8, 18, 205, 165, 105);
 	}
 
 	/* Batons left for the attacker, bottom-left. */
 	const u8 *ac = TEAM_COLOR[g.attacker];
-	for (int i = 0; i < g.batons_left; i++) hud_rect(44 + i * 16, 400, 8, 40, ac[0], ac[1], ac[2]);
+	if (g.tossing) {
+		/* Kubbs still to toss: short wide blocks. */
+		for (int i = 0; i < g.toss_count; i++) hud_rect(44 + i * 16, 418, 10, 22, 205, 165, 105);
+	} else {
+		for (int i = 0; i < g.batons_left; i++) hud_rect(44 + i * 16, 400, 8, 40, ac[0], ac[1], ac[2]);
+	}
+	/* Raise / punish: a band in the defender's colour says whose turn it is. */
+	if (g.phase == PH_RAISE || g.phase == PH_PUNISH) {
+		const u8 *dc = TEAM_COLOR[g.defender()];
+		hud_rect(0, 440, 640, 10, dc[0], dc[1], dc[2], 200);
+	}
 
 	/* Arc indicator: small bar bottom-left above batons. */
 	f32 arc01 = (g.arc - ARC_MIN) / (ARC_MAX - ARC_MIN);
@@ -384,7 +443,7 @@ int main(int argc, char **argv) {
 		}
 		if (quit) break;
 
-		int team = (game.phase == PH_GAME_OVER) ? TEAM_A : game.attacker;
+		int team = (game.phase == PH_GAME_OVER) ? TEAM_A : game.controlling_team();
 		Input in = read_input(port_for_team(team));
 		if (game.phase == PH_GAME_OVER && !in.press_a) in = read_input(port_for_team(TEAM_B));
 		game.input(in, dt);
@@ -398,7 +457,7 @@ int main(int argc, char **argv) {
 		GX_CallDispList(scene_dl, scene_dl_size);
 
 		for (int tm = 0; tm < NUM_TEAMS; tm++)
-			for (int i = 0; i < KUBBS_PER_TEAM; i++) draw_piece(game, game.kubbs[tm][i], false);
+			for (int i = 0; i < KUBBS_PER_TEAM; i++) draw_piece(game, game.kubbs[tm * KUBBS_PER_TEAM + i], false);
 		draw_piece(game, game.king, true);
 		for (int i = 0; i < MAX_BATONS; i++) {
 			const Piece &b = game.batons[i];
@@ -407,6 +466,7 @@ int main(int argc, char **argv) {
 			cylinder(BATON_R, BATON_LEN, 190, 150, 95);
 		}
 		if (game.phase == PH_AIM || game.phase == PH_METER) draw_aim_guide(game);
+		draw_stakes_and_markers(game);
 
 		frame_ms = ticks_to_microsecs(gettime() - t0) / 1000.0f;
 		draw_hud(game, frame_ms, dt * 1000.0f);

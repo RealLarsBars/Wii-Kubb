@@ -37,13 +37,36 @@ Priority: performance, then core features, then cosmetic / quality of life.
 - Mirror check: TEAM_A and TEAM_B hit windows differ by one power step (8 vs 9 of 51). Bullet's solver is not perfectly symmetric; not treated as a bug yet.
 - Not yet in Step 2: field kubbs, kubb tossing and raising (Step 3), sound (Step 4).
 
+## Step 3: full rules (see [ACCURACY.md](ACCURACY.md) for every rule)
+
+| ID | Item | Implemented | Built | Tested | Confirmed by Alex |
+|----|------|-------------|-------|--------|-------------------|
+| T12 | Kubb tossing phase, re-throws, punishment kubbs | Yes, 2026-12-17 | Pending GitHub build | Host tests `toss_flow`, `rethrow_punish`, `punish_spot` (both teams) | No |
+| T13 | Raising on a footprint, defender's choice, obstruction | Yes, 2026-12-17 | Pending | Host tests `footprints`, `raise_choice`, `fifty_percent` (both teams) | No |
+| T14 | Advantage line, king from baseline, baseline-before-field reset, own-half penalty | Yes, 2026-12-17 | Pending | Host tests `advantage`, `baseline_first` (both teams). Own-half penalty: not tested yet | No |
+| T15 | Accurate pieces: 6 stakes, wood/grass materials, king crown inside 30 cm | Yes, 2026-12-17 | Pending | Host tests `stand_still`, `kubb_chain`, `hit_kubb` | No |
+
+### Step 3 notes
+- Tests ran (container, 2026-12-17): all 18 host tests + `bench`: 255 checks, 0 failures.
+- `hit_kubb` now 13 of 51 powers for BOTH teams (was 8 vs 9 in Step 2: B3 fixed the asymmetry too).
+- Host bench after B2 fix: avg 45 us, worst 152 us per frame (Step 2: avg 56, worst 496).
+
 ## Bugs and lessons
 
 | ID | Bug | Root cause | Fix | Regression test | Same pattern elsewhere? | Confirmed fixed by Alex |
 |----|-----|-----------|-----|-----------------|-------------------------|-------------------------|
 | B1 | Step 2 graphics "completely breaking" (Alex, 2026-12-17 11:33 PT) | The HUD turns depth (Z) writes off, and the frame copy only clears the depth buffer while Z writes are on. Old depth piled up frame after frame, so 3D pieces vanished or broke apart. Step 1 had no HUD, so it worked. | All frames now end in `end_frame()`, which turns Z writes back on before the copy | `tests/check_gx_frame_end.sh` (also runs on every GitHub build). Fails on the old code, passes on the fix | Checked: projection and model matrices are reloaded every frame; blend mode never changes. No other state leaks | Alex, 2026-12-17 11:42 PT (Dolphin): "okay the graphics arent breaking anymore" |
 
+| B2 | Resting kubbs and the king never went to sleep in the physics engine, so all 11 cost CPU every frame (found by the new `sleep` test; Step 2 claimed P5 worked, it did not) | A resting 7 cm kubb jitters up to ~0.2 rad/s in ground contact, above the 0.1 rad/s sleep limit I set, so its sleep timer kept resetting | Angular sleep limit 0.3 rad/s | `sleep`: all 11 pieces asleep after 4 s | Checked: batons use the same settings and sleep once still | No |
+| B3 | Knock-on chains failed and Team B could not hit kubbs as often as Team A | Bullet mixes "rolling friction" into every contact, so grass also resisted a kubb TIPPING over | Rolling friction only for baton-on-grass contacts (custom combiner) | `kubb_chain`, `hit_kubb` (both teams, now 13/51 each) | Checked: spinning friction had the same mixing, fixed with it | No |
+
 **Lesson (B1):** on the Wii's GX, any render state a late draw pass changes (HUD, overlays) must be restored before the end-of-frame copy, because the copy's clear depends on it. Keep one `end_frame()` that resets state.
+
+**Lesson (B2):** never trust a performance setting without a test that measures it; the `sleep` test now guards it.
+
+**Lesson (B3):** physics-engine defaults built for balls (rolling friction) can quietly break boxy pieces. Apply them per contact type.
+
+**Test note:** in tests, a body moved while asleep must be woken (`activate`) or the engine keeps colliding against its old spot. Game code moves bodies only through `set_still()`, which wakes them.
 
 ## Performance ideas
 
@@ -56,7 +79,8 @@ Priority: performance, then core features, then cosmetic / quality of life.
 ### Main branch
 - `main` not created yet: moves only after Alex confirms a build on a real Wii (rule 5).
 | P4 | Physics at a fixed 240 Hz with continuous collision (CCD) only on batons | Stops a fast baton passing through a 7 cm kubb; CCD on 1 body is cheap. If the Wii is too slow, try 120 Hz + CCD | Implemented in T6, Wii cost unknown |
-| P5 | Low sleep thresholds so pieces at rest go to sleep | Sleeping bodies cost almost nothing per step; most kubbs sleep most of the time | Implemented in T6 |
+| P5 | Sleep thresholds so pieces at rest go to sleep | Sleeping bodies cost almost nothing per step; most kubbs sleep most of the time | Fixed by B2 (did not work in Step 2). Host worst frame 496 to 152 us |
 | P6 | On-screen frame-time meter (bottom-left bar, white tick = frame budget) | Measures real Wii CPU cost per frame without a PC or debugger | Implemented in T11, needs a Wii reading |
 | P7 | If the Wii runs over budget: fewer solver iterations (10 to 6), -O3 for Bullet only, 180 Hz physics | Cheapest knobs, in that order, before changing shapes | Proposed, waiting on P6 reading |
 | P8 | Link with `--gc-sections` so unused Bullet code is dropped | Smaller boot.dol (now 0.5 MB zipped), faster load | Implemented |
+| P9 | Rolling friction only on baton-grass contacts | Fewer friction constraints in every kubb contact, besides fixing B3 | Implemented |
