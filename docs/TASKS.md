@@ -55,11 +55,11 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 | ID | Item | Implemented | Built | Tested | Confirmed by Alex |
 |----|------|-------------|-------|--------|-------------------|
-| T16 | Grass map: lush and worn patches (worn behind both baselines), mowing stripes, gentle bumps | Yes, 2026-12-17 | Pending GitHub build | Host test `grass` (both baselines) | No |
-| T17 | Grip, bounce and baton rolling change with the grass patch under each contact | Yes, 2026-12-17 | Pending | Host tests `grass`, `hit_kubb` (13/51 both teams) | No |
-| T18 | Grass texture (64x64 blades) + varied lawn colour; pitch lines follow the drawn bumps | Yes, 2026-12-17 | Pending | Not tested: needs Dolphin | No |
-| T19 | Shorter aim guide (4 dots, 1.5 m) | Yes, 2026-12-17 | Pending | Not tested: needs Dolphin | No |
-| T20 | Wider aim (+-34 deg, was +-20) and arc range (5-72 deg, was 9-57) | Yes, 2026-12-17 | Pending | Host tests `aim_right`, `turns`, `meter` | No |
+| T16 | Grass map: lush and worn patches (worn behind both baselines), mowing stripes, gentle bumps | Yes, 2026-12-17 | Yes, GitHub run 50146698578, commit b0fd521 | Host test `grass` (both baselines) | No |
+| T17 | Grip, bounce and baton rolling change with the grass patch under each contact | Yes, 2026-12-17 | Yes, GitHub run 50146698578 | Host tests `grass`, `hit_kubb` (13/51 both teams) | No |
+| T18 | Grass texture (64x64 blades) + varied lawn colour; pitch lines follow the drawn bumps | Yes, 2026-12-17 | Yes, GitHub run 50146698578 | Not tested: needs Dolphin | No |
+| T19 | Shorter aim guide (4 dots, 1.5 m) | Yes, 2026-12-17 | Yes, GitHub run 50146698578 | Not tested: needs Dolphin | No |
+| T20 | Wider aim (+-34 deg, was +-20) and arc range (5-72 deg, was 9-57) | Yes, 2026-12-17 | Yes, GitHub run 50146698578 | Host tests `aim_right`, `turns`, `meter` | No |
 
 ## Bugs and lessons
 
