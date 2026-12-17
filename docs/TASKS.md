@@ -29,7 +29,7 @@ Priority: performance, then core features, then cosmetic / quality of life.
 | T8 | Turn flow: 2-4-6 opening, then 6 batons, teams alternate | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host test `turns` | No |
 | T9 | King rules: toppling the king early loses, after all kubbs wins | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host tests `king_early`, `king_win` (both teams) | No |
 | T10 | Baton can topple a baseline kubb from the baseline | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host test `hit_kubb`: TEAM_A 8/51 powers hit, TEAM_B 9/51 (small solver asymmetry, see notes) | No |
-| T11 | HUD: team panels, kubbs left, batons left, arc bar, power meter, frame-time meter | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Not tested: needs Dolphin or Wii | No |
+| T11 | HUD: team panels, kubbs left, batons left, arc bar, power meter, frame-time meter | Yes, 2026-12-17 | Yes, GitHub run 50140716230 (with B1 fix) | Dolphin, by Alex: renders without breaking. Real Wii: not yet | Alex, 2026-12-17 11:42 PT (Dolphin): "okay the graphics arent breaking anymore" |
 
 ### Step 2 notes
 - Tests ran (container, 2026-12-17): `tests/run_host_tests.sh` all 9 tests + `bench`: 182 checks, 0 failures.
@@ -41,7 +41,7 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 | ID | Bug | Root cause | Fix | Regression test | Same pattern elsewhere? | Confirmed fixed by Alex |
 |----|-----|-----------|-----|-----------------|-------------------------|-------------------------|
-| B1 | Step 2 graphics "completely breaking" (Alex, 2026-12-17 11:33 PT) | Likely cause, pending Alex's screenshot: the HUD turns depth (Z) writes off, and the frame copy only clears the depth buffer while Z writes are on. Old depth piled up frame after frame, so 3D pieces vanished or broke apart. Step 1 had no HUD, so it worked. | All frames now end in `end_frame()`, which turns Z writes back on before the copy | `tests/check_gx_frame_end.sh` (also runs on every GitHub build). Fails on the old code, passes on the fix | Checked: projection and model matrices are reloaded every frame; blend mode never changes. No other state leaks | No |
+| B1 | Step 2 graphics "completely breaking" (Alex, 2026-12-17 11:33 PT) | The HUD turns depth (Z) writes off, and the frame copy only clears the depth buffer while Z writes are on. Old depth piled up frame after frame, so 3D pieces vanished or broke apart. Step 1 had no HUD, so it worked. | All frames now end in `end_frame()`, which turns Z writes back on before the copy | `tests/check_gx_frame_end.sh` (also runs on every GitHub build). Fails on the old code, passes on the fix | Checked: projection and model matrices are reloaded every frame; blend mode never changes. No other state leaks | Alex, 2026-12-17 11:42 PT (Dolphin): "okay the graphics arent breaking anymore" |
 
 **Lesson (B1):** on the Wii's GX, any render state a late draw pass changes (HUD, overlays) must be restored before the end-of-frame copy, because the copy's clear depends on it. Keep one `end_frame()` that resets state.
 
