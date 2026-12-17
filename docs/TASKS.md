@@ -41,10 +41,10 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 | ID | Item | Implemented | Built | Tested | Confirmed by Alex |
 |----|------|-------------|-------|--------|-------------------|
-| T12 | Kubb tossing phase, re-throws, punishment kubbs | Yes, 2026-12-17 | Pending GitHub build | Host tests `toss_flow`, `rethrow_punish`, `punish_spot` (both teams) | No |
-| T13 | Raising on a footprint, defender's choice, obstruction | Yes, 2026-12-17 | Pending | Host tests `footprints`, `raise_choice`, `fifty_percent` (both teams) | No |
-| T14 | Advantage line, king from baseline, baseline-before-field reset, own-half penalty | Yes, 2026-12-17 | Pending | Host tests `advantage`, `baseline_first` (both teams). Own-half penalty: not tested yet | No |
-| T15 | Accurate pieces: 6 stakes, wood/grass materials, king crown inside 30 cm | Yes, 2026-12-17 | Pending | Host tests `stand_still`, `kubb_chain`, `hit_kubb` | No |
+| T12 | Kubb tossing phase, re-throws, punishment kubbs | Yes, 2026-12-17 | Yes, GitHub run 50143361875, commit f20a5d1 | Host tests `toss_flow`, `rethrow_punish`, `punish_spot` (both teams) | No |
+| T13 | Raising on a footprint, defender's choice, obstruction | Yes, 2026-12-17 | Yes, GitHub run 50143361875 | Host tests `footprints`, `raise_choice`, `fifty_percent` (both teams) | No |
+| T14 | Advantage line, king from baseline, baseline-before-field reset, own-half penalty | Yes, 2026-12-17 | Yes, GitHub run 50143361875 | Host tests `advantage`, `baseline_first` (both teams). Own-half penalty: not tested yet | No |
+| T15 | Accurate pieces: 6 stakes, wood/grass materials, king crown inside 30 cm | Yes, 2026-12-17 | Yes, GitHub run 50143361875 | Host tests `stand_still`, `kubb_chain`, `hit_kubb` | No |
 
 ### Step 3 notes
 - Tests ran (container, 2026-12-17): all 18 host tests + `bench`: 255 checks, 0 failures.
