@@ -20,6 +20,23 @@ Priority: performance, then core features, then cosmetic / quality of life.
   nothing has been compiled yet.
 - 2026-12-17 18:59 UTC Alex chose "Build on GitHub for now" on the build-method card (exception to rule 8).
 
+## Step 2: playable 1v1 (Bullet Physics)
+
+| ID | Item | Implemented | Built | Tested | Confirmed by Alex |
+|----|------|-------------|-------|--------|-------------------|
+| T6 | Bullet Physics 3.25 vendored (`lib/bullet`), kubbs/king/batons as rigid bodies | Yes, 2026-12-17 | Yes, [GitHub run 50137998444](https://github.com/RealLarsBars/Wii-Kubb/actions/runs/50137998444), commit 0063266, no warnings in game code (Bullet's own code has 189) | Host tests `stand_still`, `kubb_chain` (container, g++) | No |
+| T7 | Throw controls: aim, arc, walk along baseline, power meter (GC + Wiimote) | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host tests `meter`, `aim_right`, `mirrored_sides` (both teams). Controller mapping: not tested | No |
+| T8 | Turn flow: 2-4-6 opening, then 6 batons, teams alternate | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host test `turns` | No |
+| T9 | King rules: toppling the king early loses, after all kubbs wins | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host tests `king_early`, `king_win` (both teams) | No |
+| T10 | Baton can topple a baseline kubb from the baseline | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Host test `hit_kubb`: TEAM_A 8/51 powers hit, TEAM_B 9/51 (small solver asymmetry, see notes) | No |
+| T11 | HUD: team panels, kubbs left, batons left, arc bar, power meter, frame-time meter | Yes, 2026-12-17 | Yes, GitHub run 50137998444 | Not tested: needs Dolphin or Wii | No |
+
+### Step 2 notes
+- Tests ran (container, 2026-12-17): `tests/run_host_tests.sh` all 9 tests + `bench`: 182 checks, 0 failures.
+- Host bench: avg 56 us, worst ~500 us per 60 Hz frame of physics on a modern x86 core. The Wii CPU is far slower, so the real number must come from the on-screen frame-time meter (P6).
+- Mirror check: TEAM_A and TEAM_B hit windows differ by one power step (8 vs 9 of 51). Bullet's solver is not perfectly symmetric; not treated as a bug yet.
+- Not yet in Step 2: field kubbs, kubb tossing and raising (Step 3), sound (Step 4).
+
 ## Performance ideas
 
 | ID | Idea | Why it helps | Status |
@@ -30,3 +47,8 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 ### Main branch
 - `main` not created yet: moves only after Alex confirms a build on a real Wii (rule 5).
+| P4 | Physics at a fixed 240 Hz with continuous collision (CCD) only on batons | Stops a fast baton passing through a 7 cm kubb; CCD on 1 body is cheap. If the Wii is too slow, try 120 Hz + CCD | Implemented in T6, Wii cost unknown |
+| P5 | Low sleep thresholds so pieces at rest go to sleep | Sleeping bodies cost almost nothing per step; most kubbs sleep most of the time | Implemented in T6 |
+| P6 | On-screen frame-time meter (bottom-left bar, white tick = frame budget) | Measures real Wii CPU cost per frame without a PC or debugger | Implemented in T11, needs a Wii reading |
+| P7 | If the Wii runs over budget: fewer solver iterations (10 to 6), -O3 for Bullet only, 180 Hz physics | Cheapest knobs, in that order, before changing shapes | Proposed, waiting on P6 reading |
+| P8 | Link with `--gc-sections` so unused Bullet code is dropped | Smaller boot.dol (now 0.5 MB zipped), faster load | Implemented |
