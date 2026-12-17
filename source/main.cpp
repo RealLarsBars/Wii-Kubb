@@ -405,6 +405,23 @@ static void draw_hud(const KubbGame &g, f32 frame_ms, f32 budget_ms) {
 }
 
 /*
+ * Console buttons (bug B4: without these, the power button, the reset button
+ * and Dolphin's Stop did nothing and the console had to be hard shut down).
+ * Dolphin's Stop sends a power-button press, so handling power fixes both.
+ * Callbacks run in interrupt context: only set flags here.
+ */
+static volatile bool power_pressed = false, reset_pressed = false;
+static void on_power_button() { power_pressed = true; }
+static void on_reset_button(u32 irq, void *ctx) { reset_pressed = true; }
+static void on_wiimote_power(s32 chan) { power_pressed = true; }
+
+static void install_button_handlers() {
+	SYS_SetPowerCallback(on_power_button);
+	SYS_SetResetCallback(on_reset_button);
+	WPAD_SetPowerButtonCallback(on_wiimote_power);
+}
+
+/*
  * The only place a frame is shown. GX_CopyDisp(..., GX_TRUE) clears the depth
  * buffer only while Z updates are enabled, so Z writes must be switched back on
  * here: the HUD turns them off. (Bug 1, 2026-12-17: depth from old frames
@@ -425,6 +442,7 @@ int main(int argc, char **argv) {
 	init_video();
 	PAD_Init();
 	WPAD_Init();
+	install_button_handlers();  /* after WPAD_Init, which resets the Wiimote callback */
 	build_scene_display_list();
 
 	static KubbGame game;  /* static: Bullet world lives for the whole run */
@@ -436,7 +454,13 @@ int main(int argc, char **argv) {
 		gc_mask = PAD_ScanPads();
 		WPAD_ScanPads();
 
-		bool quit = false;
+		/* Power (console, Wiimote, or Dolphin's Stop): switch off with one press. */
+		if (power_pressed) {
+			WPAD_Shutdown();
+			SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+		}
+		/* Reset button: back to the Homebrew Channel. */
+		bool quit = reset_pressed;
 		for (int i = 0; i < 4; i++) {
 			if (PAD_ButtonsDown(i) & PAD_BUTTON_START) quit = true;
 			if (WPAD_ButtonsDown(i) & WPAD_BUTTON_HOME) quit = true;

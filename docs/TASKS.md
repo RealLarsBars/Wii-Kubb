@@ -60,9 +60,12 @@ Priority: performance, then core features, then cosmetic / quality of life.
 | B2 | Resting kubbs and the king never went to sleep in the physics engine, so all 11 cost CPU every frame (found by the new `sleep` test; Step 2 claimed P5 worked, it did not) | A resting 7 cm kubb jitters up to ~0.2 rad/s in ground contact, above the 0.1 rad/s sleep limit I set, so its sleep timer kept resetting | Angular sleep limit 0.3 rad/s | `sleep`: all 11 pieces asleep after 4 s | Checked: batons use the same settings and sleep once still | No |
 | B3 | Knock-on chains failed and Team B could not hit kubbs as often as Team A | Bullet mixes "rolling friction" into every contact, so grass also resisted a kubb TIPPING over | Rolling friction only for baton-on-grass contacts (custom combiner) | `kubb_chain`, `hit_kubb` (both teams, now 13/51 each) | Checked: spinning friction had the same mixing, fixed with it | No |
 
-**Lesson (B1):** on the Wii's GX, any render state a late draw pass changes (HUD, overlays) must be restored before the end-of-frame copy, because the copy's clear depends on it. Keep one `end_frame()` that resets state.
+| B4 | Closing the game in Dolphin and the Wii power button did nothing; a hard shutdown was needed (Alex, 2026-12-17 12:00 PT) | The game never registered handlers for the console power button, reset button or Wiimote power button. Dolphin's Stop sends a power-button press, which went unheard | Handlers set flags; the main loop powers off on power (console, Wiimote, Dolphin Stop) and returns to the Homebrew Channel on reset | `tests/check_console_buttons.sh` (runs on every GitHub build). Fails on the old code, passes on the fix | Checked: the main loop is the only loop that runs while playing; nothing else waits without checking | No |
+ on the Wii's GX, any render state a late draw pass changes (HUD, overlays) must be restored before the end-of-frame copy, because the copy's clear depends on it. Keep one `end_frame()` that resets state.
 
 **Lesson (B2):** never trust a performance setting without a test that measures it; the `sleep` test now guards it.
+
+**Lesson (B4):** every Wii app must handle power and reset from day one; it's in the regression checks now so it can't regress.
 
 **Lesson (B3):** physics-engine defaults built for balls (rolling friction) can quietly break boxy pieces. Apply them per contact type.
 
