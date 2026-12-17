@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Wii Kubb</name>
+  <coder>RealLarsBars</coder>
+  <version>0.1.0-dev</version>
+  <release_date>20261217000000</release_date>
+  <short_description>3D Kubb lawn game</short_description>
+  <long_description>Wii Kubb, a 3D Kubb lawn game. Supports GameCube controllers and Wiimotes. Test build: 3D pitch and controller check.</long_description>
+  <ahb_access/>
+</app>
