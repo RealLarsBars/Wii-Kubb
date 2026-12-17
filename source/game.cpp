@@ -1,5 +1,7 @@
 #include "game.hpp"
 #include "btBulletDynamicsCommon.h"
+#include "BulletCollision/CollisionShapes/btHeightfieldTerrainShape.h"
+#include "terrain.hpp"
 #include <math.h>
 #include <string.h>
 
@@ -25,6 +27,34 @@ static btScalar combined_spinning(const btCollisionObject *a, const btCollisionO
 	return combined_rolling(a, b) * 0.1f;
 }
 
+/* Every new contact with the lawn takes the grass material at that spot:
+ * thick patches grip and deaden, worn patches let pieces skid (terrain.cpp). */
+static bool grass_contact(btManifoldPoint &cp, const btCollisionObjectWrapper *w0, int, int,
+	const btCollisionObjectWrapper *w1, int, int) {
+	const btCollisionObject *o0 = w0->getCollisionObject(), *o1 = w1->getCollisionObject();
+	bool g0 = o0->getUserIndex() == TAG_GROUND, g1 = o1->getUserIndex() == TAG_GROUND;
+	if (!g0 && !g1) return false;
+	const btVector3 &p = g0 ? cp.getPositionWorldOnA() : cp.getPositionWorldOnB();
+	const btCollisionObject *piece = g0 ? o1 : o0;
+	float l = terrain::lush(p.x(), p.z());
+	cp.m_combinedFriction = terrain::friction(l);
+	cp.m_combinedRestitution = terrain::restitution(l);
+	bool baton = piece->getUserIndex() == TAG_BATON;
+	cp.m_combinedRollingFriction = baton ? terrain::baton_rolling(l) : 0;
+	cp.m_combinedSpinningFriction = baton ? terrain::baton_rolling(l) * 0.1f : 0;
+	return true;
+}
+
+/* Height of the lawn under a point (pieces are placed on it, not at y = 0). */
+#ifndef KUBB_BUMPY_GROUND
+#define KUBB_BUMPY_GROUND 0
+#endif
+#if KUBB_BUMPY_GROUND
+static float ground_y(float x, float z) { return terrain::height(x, z); }
+#else
+static float ground_y(float, float) { return 0; }
+#endif
+
 KubbGame::KubbGame() {
 	config = new btDefaultCollisionConfiguration();
 	dispatcher = new btCollisionDispatcher(config);
@@ -34,8 +64,23 @@ KubbGame::KubbGame() {
 	world->setGravity(btVector3(0, -9.81f, 0));
 	gCalculateCombinedRollingFrictionCallback = &combined_rolling;
 	gCalculateCombinedSpinningFrictionCallback = &combined_spinning;
+	gContactAddedCallback = &grass_contact;
 
+	/* Lawn. Performance idea P10: the physics ground is flat (a bumpy
+	 * heightfield cost 5.7x more physics time), while grip and bounce still
+	 * change patch by patch through grass_contact. KUBB_BUMPY_GROUND=1 switches
+	 * the real bumps back on if the Wii has time to spare. */
+	terrain::build();
+	float hmin = 0, hmax = 0;
+#if KUBB_BUMPY_GROUND
+	hmin = terrain::min_height();
+	hmax = terrain::max_height();
+	ground_shape = new btHeightfieldTerrainShape(terrain::NX, terrain::NZ, terrain::heights(),
+		hmin, hmax, 1, false);
+	ground_shape->setLocalScaling(btVector3(terrain::CELL, 1, terrain::CELL));
+#else
 	ground_shape = new btStaticPlaneShape(btVector3(0, 1, 0), 0);
+#endif
 	kubb_shape = new btBoxShape(btVector3(KUBB_W / 2, KUBB_H / 2, KUBB_W / 2));
 	king_shape = new btBoxShape(btVector3(KING_W / 2, KING_H / 2, KING_W / 2));
 	baton_shape = new btCylinderShape(btVector3(BATON_R, BATON_LEN / 2, BATON_R));
@@ -46,17 +91,21 @@ KubbGame::KubbGame() {
 	stake_shape->setMargin(SHAPE_MARGIN);
 
 	btRigidBody::btRigidBodyConstructionInfo gi(0, 0, ground_shape);
-	gi.m_friction = GRASS_FRICTION;
+	gi.m_friction = GRASS_FRICTION;        /* overridden per contact by grass_contact */
 	gi.m_restitution = GRASS_RESTITUTION;
+	/* Bullet centres a heightfield on its height range. */
+	gi.m_startWorldTransform.setIdentity();
+	gi.m_startWorldTransform.setOrigin(btVector3(0, (hmin + hmax) / 2, 0));
 	ground = new btRigidBody(gi);
 	ground->setUserIndex(TAG_GROUND);
+	ground->setCollisionFlags(ground->getCollisionFlags() | btCollisionObject::CF_CUSTOM_MATERIAL_CALLBACK);
 	world->addRigidBody(ground);
 
 	for (int i = 0; i < NUM_STAKES; i++) {
 		btTransform t;
 		t.setIdentity();
 		V3 p = stake_pos(i);
-		t.setOrigin(btVector3(p.x, STAKE_H / 2, p.z));
+		t.setOrigin(btVector3(p.x, ground_y(p.x, p.z) + STAKE_H / 2, p.z));
 		btRigidBody::btRigidBodyConstructionInfo si(0, 0, stake_shape);
 		si.m_startWorldTransform = t;
 		si.m_friction = WOOD_FRICTION;
@@ -143,7 +192,8 @@ bool KubbGame::must_throw_from_baseline() const {
 V3 KubbGame::release_point() const {
 	float line = team_baseline_z(attacker);
 	if (!tossing && has_advantage && use_advantage && !must_throw_from_baseline()) line = advantage_z;
-	return v3(team_right_x(attacker) * offset, RELEASE_HEIGHT, line - team_dir(attacker) * RELEASE_BACK);
+	float x = team_right_x(attacker) * offset, z = line - team_dir(attacker) * RELEASE_BACK;
+	return v3(x, ground_y(x, z) + RELEASE_HEIGHT, z);
 }
 
 V3 KubbGame::aim_heading() const {
@@ -235,7 +285,7 @@ static void set_still(btRigidBody *b, const btTransform &t) {
 }
 
 void KubbGame::place_kubb_upright(Piece &k, V3 base) {
-	V3 c = v3(base.x, KUBB_H / 2, base.z);
+	V3 c = v3(base.x, ground_y(base.x, base.z) + KUBB_H / 2 + 0.001f, base.z);
 	if (!k.body) add_body(k, kubb_shape, KUBB_MASS, c, WOOD_FRICTION, WOOD_RESTITUTION);
 	btTransform t;
 	t.setIdentity();
@@ -257,13 +307,13 @@ void KubbGame::reset(int first_team) {
 		k.baseline = true;
 		k.half = s / KUBBS_PER_TEAM;
 		V3 h = home_spot(s);
-		add_body(k, kubb_shape, KUBB_MASS, v3(h.x, KUBB_H / 2, h.z), WOOD_FRICTION, WOOD_RESTITUTION);
+		add_body(k, kubb_shape, KUBB_MASS, v3(h.x, ground_y(h.x, h.z) + KUBB_H / 2 + 0.001f, h.z), WOOD_FRICTION, WOOD_RESTITUTION);
 	}
 	memset(&king, 0, sizeof(king));
 	king.w = KING_W;
 	king.h = KING_H;
 	king.half = -1;
-	add_body(king, king_shape, KING_MASS, v3(0, KING_H / 2, 0), WOOD_FRICTION, WOOD_RESTITUTION);
+	add_body(king, king_shape, KING_MASS, v3(0, ground_y(0, 0) + KING_H / 2 + 0.001f, 0), WOOD_FRICTION, WOOD_RESTITUTION);
 
 	attacker = first_team;
 	turn = 0;
@@ -574,7 +624,7 @@ void KubbGame::raise_on(Piece &k, V3 foot) {
 	btTransform t;
 	t.setIdentity();
 	t.setRotation(btQuaternion(btVector3(0, 1, 0), yaw));
-	t.setOrigin(btVector3(foot.x, KUBB_H / 2, foot.z));
+	t.setOrigin(btVector3(foot.x, ground_y(foot.x, foot.z) + KUBB_H / 2 + 0.001f, foot.z));
 	set_still(k.body, t);
 	k.toppled = false;
 	k.tossed_now = false;
@@ -726,8 +776,32 @@ void KubbGame::begin_turn() {
 	}
 }
 
+/* Real grass is soft and uneven: a baton cannot balance on its end. A perfectly
+ * rigid flat contact lets it, so a slow, near-upright baton touching the lawn
+ * gets the tiny push the grass would give (fix for batons landing upright). */
+void KubbGame::grass_tips_batons() {
+	for (int i = 0; i < MAX_BATONS; i++) {
+		Piece &b = batons[i];
+		if (!b.active || !b.body) continue;
+		if (tilt(b.body) > 0.6f) continue;  /* not near upright */
+		const btVector3 &v = b.body->getLinearVelocity();
+		if (v.length2() > 0.3f * 0.3f) continue;
+		V3 p = position(b.body);
+		if (p.y - ground_y(p.x, p.z) > BATON_LEN / 2 + 0.03f) continue;  /* still in the air */
+		/* Tip away from straight up along the current lean (or a fixed direction if dead upright). */
+		const btMatrix3x3 &m = b.body->getWorldTransform().getBasis();
+		btVector3 lean(m[0][1], 0, m[2][1]);
+		if (lean.length2() < 1e-6f) lean = btVector3(0.6f, 0, 0.8f);
+		lean.normalize();
+		btVector3 axis = btVector3(0, 1, 0).cross(lean);
+		b.body->activate(true);
+		b.body->applyTorqueImpulse(axis * 0.004f);
+	}
+}
+
 void KubbGame::step(float dt) {
 	world->stepSimulation(dt, PHYS_MAX_SUBSTEPS, 1.0f / PHYS_HZ);
+	grass_tips_batons();
 	update_toppled();
 	if (phase == PH_FLIGHT) { count_impacts(); scan_contacts(); }
 

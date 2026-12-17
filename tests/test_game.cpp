@@ -5,6 +5,7 @@
  */
 #include "game.hpp"
 #include "btBulletDynamicsCommon.h"
+#include "terrain.hpp"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -387,6 +388,54 @@ static void test_baseline_before_field() {
 	}
 }
 
+/* Batons never come to rest standing on end on grass (Alex, 2026-12-17 12:04 PT). */
+static void test_baton_not_upright() {
+	const float arcs[4] = { ARC_MIN, 0.45f, 0.9f, ARC_MAX };
+	for (int t = 0; t < 2; t++) {
+		int upright = 0, total = 0;
+		for (int a = 0; a < 4; a++)
+			for (int i = 0; i <= 20; i++) {
+				KubbGame g;
+				g.reset(t);
+				g.aim = AIM_MAX;  /* off to the side: nothing to hit, pure landing */
+				g.arc = arcs[a];
+				run_throw(g, i / 20.0f);
+				sim(g, 1.0f);
+				total++;
+				if (g.tilt(g.batons[0].body) < 0.6f) upright++;
+			}
+		CHECK(upright == 0, "%s: %d of %d batons ended standing on end", TEAM_NAME[t], upright, total);
+	}
+}
+
+/* The lawn varies: worn strips behind BOTH baselines, lush patches elsewhere. */
+static void test_grass_varies() {
+	float lo = 1, hi = 0;
+	for (float x = -2.5f; x <= 2.5f; x += 0.25f)
+		for (float z = -4; z <= 4; z += 0.25f) {
+			float l = terrain::lush(x, z);
+			if (l < lo) lo = l;
+			if (l > hi) hi = l;
+		}
+	CHECK(hi - lo > 0.4f, "lushness on the pitch only spans %.2f..%.2f", lo, hi);
+	for (int t = 0; t < 2; t++) {
+		float zb = KubbGame::team_baseline_z(t) - KubbGame::team_dir(t) * 0.6f;  /* where the thrower stands */
+		float worn = 0, mid = 0;
+		int n = 0;
+		for (float x = -2; x <= 2.01f; x += 0.25f, n++) {
+			worn += terrain::lush(x, zb);
+			mid += terrain::lush(x, KubbGame::team_baseline_z(t) * 0.5f);
+		}
+		worn /= n; mid /= n;  /* averages across the pitch width */
+		CHECK(worn < mid - 0.15f, "%s: thrower's spot (%.2f) not more worn than mid-half (%.2f)", TEAM_NAME[t], worn, mid);
+		CHECK(terrain::friction(worn) < terrain::friction(mid), "%s: worn grass should grip less", TEAM_NAME[t]);
+	}
+	float h = 0;
+	for (float x = -8; x <= 8; x += 0.1f)
+		for (float z = -11; z <= 11; z += 0.1f) h = fmaxf(h, fabsf(terrain::height(x, z)));
+	CHECK(h < 0.012f, "lawn bumps up to %.1f mm, expected under 12 mm", h * 1000);
+}
+
 static double now_us() { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3; }
 
 /* Not a pass/fail test: host-side cost of one 60 Hz frame of physics during
@@ -428,6 +477,8 @@ static const Test TESTS[] = {
 	{ "punish_spot", test_punish_spot_rules },
 	{ "advantage", test_advantage_line },
 	{ "baseline_first", test_baseline_before_field },
+	{ "baton_upright", test_baton_not_upright },
+	{ "grass", test_grass_varies },
 	{ "bench", test_bench },
 };
 

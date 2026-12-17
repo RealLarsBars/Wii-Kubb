@@ -51,6 +51,16 @@ Priority: performance, then core features, then cosmetic / quality of life.
 - `hit_kubb` now 13 of 51 powers for BOTH teams (was 8 vs 9 in Step 2: B3 fixed the asymmetry too).
 - Host bench after B2 fix: avg 45 us, worst 152 us per frame (Step 2: avg 56, worst 496).
 
+## Real grass and throw tweaks (Alex, 2026-12-17 12:04-12:06 PT)
+
+| ID | Item | Implemented | Built | Tested | Confirmed by Alex |
+|----|------|-------------|-------|--------|-------------------|
+| T16 | Grass map: lush and worn patches (worn behind both baselines), mowing stripes, gentle bumps | Yes, 2026-12-17 | Pending GitHub build | Host test `grass` (both baselines) | No |
+| T17 | Grip, bounce and baton rolling change with the grass patch under each contact | Yes, 2026-12-17 | Pending | Host tests `grass`, `hit_kubb` (13/51 both teams) | No |
+| T18 | Grass texture (64x64 blades) + varied lawn colour; pitch lines follow the drawn bumps | Yes, 2026-12-17 | Pending | Not tested: needs Dolphin | No |
+| T19 | Shorter aim guide (4 dots, 1.5 m) | Yes, 2026-12-17 | Pending | Not tested: needs Dolphin | No |
+| T20 | Wider aim (+-34 deg, was +-20) and arc range (5-72 deg, was 9-57) | Yes, 2026-12-17 | Pending | Host tests `aim_right`, `turns`, `meter` | No |
+
 ## Bugs and lessons
 
 | ID | Bug | Root cause | Fix | Regression test | Same pattern elsewhere? | Confirmed fixed by Alex |
@@ -66,6 +76,8 @@ Priority: performance, then core features, then cosmetic / quality of life.
 **Lesson (B2):** never trust a performance setting without a test that measures it; the `sleep` test now guards it.
 
 **Lesson (B4):** every Wii app must handle power and reset from day one; it's in the regression checks now so it can't regress.
+
+**Lesson (B5):** a rigid, flat physics floor is not grass. Anything that real grass makes impossible needs to be checked by a test.
 
 **Lesson (B3):** physics-engine defaults built for balls (rolling friction) can quietly break boxy pieces. Apply them per contact type.
 
@@ -87,3 +99,5 @@ Priority: performance, then core features, then cosmetic / quality of life.
 | P7 | If the Wii runs over budget: fewer solver iterations (10 to 6), -O3 for Bullet only, 180 Hz physics | Cheapest knobs, in that order, before changing shapes | Proposed, waiting on P6 reading |
 | P8 | Link with `--gc-sections` so unused Bullet code is dropped | Smaller boot.dol (now 0.5 MB zipped), faster load | Implemented |
 | P9 | Rolling friction only on baton-grass contacts | Fewer friction constraints in every kubb contact, besides fixing B3 | Implemented |
+| P10 | Physics ground stays flat; grass patches change grip/bounce per contact; bumps are drawn only (scaled to max ~3 mm) | A bumpy heightfield cost 5.7x more physics time on host (278 vs 49 us per frame). Switch back with KUBB_BUMPY_GROUND=1 if the Wii has spare time | Implemented (Alex informed 2026-12-17 12:07 PT) |
+| P11 | Draw the lawn with indexed vertex arrays instead of direct vertices | Lawn display list 183 KB down to ~46 KB | Proposed |

@@ -49,8 +49,8 @@ const float WOOD_FRICTION = 0.63f, WOOD_RESTITUTION = 0.65f;
 const float GRASS_FRICTION = 0.8f, GRASS_RESTITUTION = 0.1f;
 
 /* Throw controls. */
-const float AIM_MAX = 0.35f;
-const float ARC_MIN = 0.15f, ARC_MAX = 1.0f, ARC_DEFAULT = 0.45f, KUBB_ARC_DEFAULT = 0.6f;
+const float AIM_MAX = 0.6f;            /* +-34 deg: corner to opposite corner is ~31 deg */
+const float ARC_MIN = 0.08f, ARC_MAX = 1.25f, ARC_DEFAULT = 0.45f, KUBB_ARC_DEFAULT = 0.6f;
 const float SPEED_MIN = 4.0f, SPEED_MAX = 11.0f;
 const float SPIN_RATE = 8.0f;         /* baton, rad/s end over end (II.B.1) */
 const float KUBB_SPIN_RATE = 5.0f;    /* tossed kubb, any rotation allowed (II.C.2) */
@@ -184,6 +184,7 @@ private:
 	void restore(int idx);
 	void scan_contacts();
 	void count_impacts();
+	void grass_tips_batons();
 
 	btDefaultCollisionConfiguration *config;
 	btCollisionDispatcher *dispatcher;

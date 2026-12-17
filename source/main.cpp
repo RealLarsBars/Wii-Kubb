@@ -27,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "game.hpp"
+#include "terrain.hpp"
 
 #define FIFO_SIZE (256 * 1024)
 
@@ -35,8 +36,6 @@ static void *xfb[2];
 static int fb_index;
 static Mtx view;
 static Mtx44 proj3d;
-static void *scene_dl;
-static u32 scene_dl_size;
 
 static const u8 TEAM_COLOR[2][3] = { { 220, 60, 50 }, { 50, 110, 230 } }; /* A red, B blue */
 
@@ -107,26 +106,133 @@ static void load_model(const Pose &p) {
 
 static void load_world() { GX_LoadPosMtxImm(view, GX_PNMTX0); }
 
-/* Lawn and pitch lines never move: recorded once into a display list (perf P1). */
-static void draw_static_scene() {
-	const f32 L = PITCH_HALF_LEN, W = PITCH_HALF_WID, line = 0.04f;
-	flat_quad(-8, -11, 8, 11, 0.000f, 52, 110, 44);
-	flat_quad(-W, -L, W, L, 0.002f, 70, 145, 60);
-	flat_quad(-W, -L, -W + line, L, 0.004f, 240, 240, 240);
-	flat_quad(W - line, -L, W, L, 0.004f, 240, 240, 240);
-	flat_quad(-W, -L, W, -L + line, 0.004f, 240, 240, 240);
-	flat_quad(-W, L - line, W, L, 0.004f, 240, 240, 240);
-	flat_quad(-W, -line / 2, W, line / 2, 0.004f, 240, 240, 240);
+/* ---------- the lawn ---------- */
+
+/* Grass blade texture: 64x64 greyscale (I8, 4 KB), tinted by vertex colour (perf P3). */
+static u8 grass_tex[64 * 64] ATTRIBUTE_ALIGN(32);
+static GXTexObj grass_obj;
+
+static u32 tex_hash(u32 n) { n = (n ^ 61) ^ (n >> 16); n *= 9; n ^= n >> 4; n *= 0x27d4eb2d; n ^= n >> 15; return n; }
+
+static void build_grass_texture() {
+	static u8 img[64 * 64];
+	for (int i = 0; i < 64 * 64; i++) img[i] = 175 + (tex_hash(i) % 30);  /* soil-and-blade speckle */
+	/* Blades: short slanted strokes, lighter and darker, wrapping at the edges so the tile repeats. */
+	for (int b = 0; b < 420; b++) {
+		u32 h = tex_hash(b * 7919 + 17);
+		int x = h % 64, y = (h >> 8) % 64, len = 3 + (h >> 16) % 6;
+		int slant = (int)((h >> 20) % 3) - 1;
+		u8 v = ((h >> 24) & 1) ? 235 : 135;
+		for (int k = 0; k < len; k++) {
+			int px = (x + (k * slant) / 3 + 64) % 64, py = (y + k) % 64;
+			img[py * 64 + px] = v;
+		}
+	}
+	/* GX I8 textures are stored in 8x4 texel tiles. */
+	int o = 0;
+	for (int by = 0; by < 64; by += 4)
+		for (int bx = 0; bx < 64; bx += 8)
+			for (int y = 0; y < 4; y++)
+				for (int x = 0; x < 8; x++) grass_tex[o++] = img[(by + y) * 64 + bx + x];
+	DCFlushRange(grass_tex, sizeof(grass_tex));
+	GX_InitTexObj(&grass_obj, grass_tex, 64, 64, GX_TF_I8, GX_REPEAT, GX_REPEAT, GX_FALSE);
 }
 
+/* Draw modes. Every draw picks one, so no texture state leaks (lesson B1). */
+static void use_grass_texture() {
+	Mtx tm = { { 2.5f, 0, 0, 0 }, { 0, 0, 2.5f, 0 }, { 0, 0, 0, 0 } };  /* one tile per 40 cm */
+	GX_SetNumTexGens(1);
+	GX_SetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_POS, GX_TEXMTX0);
+	GX_LoadTexMtxImm(tm, GX_TEXMTX0, GX_MTX2x4);
+	GX_LoadTexObj(&grass_obj, GX_TEXMAP0);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+}
+
+static void use_vertex_colour() {
+	GX_SetNumTexGens(0);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+}
+
+/* Drawn lawn height: the grass map's bumps, scaled down to match flat physics (perf P10). */
+static f32 lawn_y(f32 x, f32 z) { return terrain::height(x, z) * terrain::VISUAL_BUMP_SCALE; }
+
+static void lawn_vertex(f32 x, f32 z) {
+	f32 l = terrain::lush(x, z);
+	/* Worn = dry yellow-brown, lush = deep green; mowing stripes every metre; per-spot jitter. */
+	f32 r = 150 + (66 - 150) * l, g = 146 + (160 - 146) * l, b = 82 + (54 - 82) * l;
+	int stripe = ((int)floorf((z + 11.0f) / 1.0f)) & 1;
+	f32 k = (fabsf(x) < 6 && fabsf(z) < 9) ? (stripe ? 1.07f : 0.94f) : 1.0f;
+	k *= 0.93f + (tex_hash((u32)((x + 8) * 40) * 977 + (u32)((z + 11) * 40)) % 15) / 100.0f;
+	GX_Position3f32(x, lawn_y(x, z), z);
+	GX_Color4u8((u8)fminf(255, r * k), (u8)fminf(255, g * k), (u8)fminf(255, b * k), 255);
+}
+
+static void *lawn_dl, *lines_dl;
+static u32 lawn_dl_size, lines_dl_size;
+
+static void record_lawn() {
+	using namespace terrain;
+	for (int iz = 0; iz < NZ - 1; iz++) {
+		GX_Begin(GX_TRIANGLESTRIP, GX_VTXFMT0, NX * 2);
+		for (int ix = 0; ix < NX; ix++) {
+			f32 x = X0 + ix * CELL;
+			lawn_vertex(x, Z0 + iz * CELL);
+			lawn_vertex(x, Z0 + (iz + 1) * CELL);
+		}
+		GX_End();
+	}
+}
+
+/* A painted line from (x0,z0) to (x1,z1), following the drawn bumps. */
+static void line_strip(f32 x0, f32 z0, f32 x1, f32 z1, f32 w) {
+	f32 dx = x1 - x0, dz = z1 - z0, len = sqrtf(dx * dx + dz * dz);
+	int n = (int)(len / 0.25f) + 1;
+	f32 px = -dz / len * w / 2, pz = dx / len * w / 2;
+	GX_Begin(GX_TRIANGLESTRIP, GX_VTXFMT0, (n + 1) * 2);
+	for (int i = 0; i <= n; i++) {
+		f32 t = (f32)i / n, x = x0 + dx * t, z = z0 + dz * t;
+		vtx(x + px, lawn_y(x + px, z + pz) + 0.004f, z + pz, 238, 238, 232);
+		vtx(x - px, lawn_y(x - px, z - pz) + 0.004f, z - pz, 238, 238, 232);
+	}
+	GX_End();
+}
+
+static void record_lines() {
+	const f32 L = PITCH_HALF_LEN, W = PITCH_HALF_WID, w = 0.04f;
+	line_strip(-W, -L, -W, L, w);
+	line_strip(W, -L, W, L, w);
+	line_strip(-W, -L, W, -L, w);
+	line_strip(-W, L, W, L, w);
+	line_strip(-W, 0, W, 0, w);
+}
+
+static void *record_dl(void (*fn)(), u32 cap, u32 *size) {
+	void *dl = memalign(32, cap);
+	memset(dl, 0, cap);
+	DCInvalidateRange(dl, cap);
+	GX_BeginDispList(dl, cap);
+	fn();
+	*size = GX_EndDispList();
+	return dl;
+}
+
+/* Lawn and lines never move: recorded once into display lists (perf P1). */
 static void build_scene_display_list() {
-	const u32 cap = 16 * 1024;
-	scene_dl = memalign(32, cap);
-	memset(scene_dl, 0, cap);
-	DCInvalidateRange(scene_dl, cap);
-	GX_BeginDispList(scene_dl, cap);
-	draw_static_scene();
-	scene_dl_size = GX_EndDispList();
+	terrain::build();
+	build_grass_texture();
+	/* 88 strips x 130 vertices x 16 bytes ~ 183 KB. Indexed arrays would shrink it (perf P11). */
+	lawn_dl = record_dl(record_lawn, 192 * 1024, &lawn_dl_size);
+	lines_dl = record_dl(record_lines, 16 * 1024, &lines_dl_size);
+}
+
+static void draw_lawn() {
+	load_world();
+	use_grass_texture();
+	GX_CallDispList(lawn_dl, lawn_dl_size);
+	use_vertex_colour();
+	GX_CallDispList(lines_dl, lines_dl_size);
 }
 
 /* ---------- video setup ---------- */
@@ -286,10 +392,11 @@ static void draw_aim_guide(const KubbGame &g) {
 	V3 rp = g.release_point(), h = g.aim_heading();
 	const u8 *c = TEAM_COLOR[g.attacker];
 	load_world();
-	for (int i = 1; i <= 12; i++) {
-		f32 d = 0.3f + i * 0.35f;
+	/* Short on purpose (Alex, 2026-12-17): it shows the direction, you judge the distance. */
+	for (int i = 1; i <= 4; i++) {
+		f32 d = 0.3f + i * 0.3f;
 		f32 x = rp.x + h.x * d, z = rp.z + h.z * d;
-		flat_quad(x - 0.03f, z - 0.03f, x + 0.03f, z + 0.03f, 0.006f, c[0], c[1], c[2], 200);
+		flat_quad(x - 0.03f, z - 0.03f, x + 0.03f, z + 0.03f, lawn_y(x, z) + 0.008f, c[0], c[1], c[2], 200);
 	}
 }
 
@@ -343,6 +450,7 @@ static void draw_hud(const KubbGame &g, f32 frame_ms, f32 budget_ms) {
 	guMtxTransApply(id, id, 0, 0, -50);
 	GX_LoadPosMtxImm(id, GX_PNMTX0);
 	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+	use_vertex_colour();
 
 	/* Team panels: TEAM_A top-left, TEAM_B top-right. Kubbs left standing below each. */
 	for (int t = 0; t < NUM_TEAMS; t++) {
@@ -477,8 +585,7 @@ int main(int argc, char **argv) {
 		update_camera(game, t);
 		GX_LoadProjectionMtx(proj3d, GX_PERSPECTIVE);
 		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
-		load_world();
-		GX_CallDispList(scene_dl, scene_dl_size);
+		draw_lawn();
 
 		for (int tm = 0; tm < NUM_TEAMS; tm++)
 			for (int i = 0; i < KUBBS_PER_TEAM; i++) draw_piece(game, game.kubbs[tm * KUBBS_PER_TEAM + i], false);
