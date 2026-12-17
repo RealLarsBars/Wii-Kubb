@@ -37,6 +37,14 @@ Priority: performance, then core features, then cosmetic / quality of life.
 - Mirror check: TEAM_A and TEAM_B hit windows differ by one power step (8 vs 9 of 51). Bullet's solver is not perfectly symmetric; not treated as a bug yet.
 - Not yet in Step 2: field kubbs, kubb tossing and raising (Step 3), sound (Step 4).
 
+## Bugs and lessons
+
+| ID | Bug | Root cause | Fix | Regression test | Same pattern elsewhere? | Confirmed fixed by Alex |
+|----|-----|-----------|-----|-----------------|-------------------------|-------------------------|
+| B1 | Step 2 graphics "completely breaking" (Alex, 2026-12-17 11:33 PT) | Likely cause, pending Alex's screenshot: the HUD turns depth (Z) writes off, and the frame copy only clears the depth buffer while Z writes are on. Old depth piled up frame after frame, so 3D pieces vanished or broke apart. Step 1 had no HUD, so it worked. | All frames now end in `end_frame()`, which turns Z writes back on before the copy | `tests/check_gx_frame_end.sh` (also runs on every GitHub build). Fails on the old code, passes on the fix | Checked: projection and model matrices are reloaded every frame; blend mode never changes. No other state leaks | No |
+
+**Lesson (B1):** on the Wii's GX, any render state a late draw pass changes (HUD, overlays) must be restored before the end-of-frame copy, because the copy's clear depends on it. Keep one `end_frame()` that resets state.
+
 ## Performance ideas
 
 | ID | Idea | Why it helps | Status |

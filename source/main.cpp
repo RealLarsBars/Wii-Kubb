@@ -345,6 +345,23 @@ static void draw_hud(const KubbGame &g, f32 frame_ms, f32 budget_ms) {
 	hud_rect(40 + budget_ms * px, 451, 2, 14, 255, 255, 255);
 }
 
+/*
+ * The only place a frame is shown. GX_CopyDisp(..., GX_TRUE) clears the depth
+ * buffer only while Z updates are enabled, so Z writes must be switched back on
+ * here: the HUD turns them off. (Bug 1, 2026-12-17: depth from old frames
+ * piled up and the 3D scene broke apart.)
+ */
+static void end_frame() {
+	GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+	GX_SetColorUpdate(GX_TRUE);
+	GX_DrawDone();
+	fb_index ^= 1;
+	GX_CopyDisp(xfb[fb_index], GX_TRUE);
+	VIDEO_SetNextFramebuffer(xfb[fb_index]);
+	VIDEO_Flush();
+	VIDEO_WaitVSync();
+}
+
 int main(int argc, char **argv) {
 	init_video();
 	PAD_Init();
@@ -394,12 +411,7 @@ int main(int argc, char **argv) {
 		frame_ms = ticks_to_microsecs(gettime() - t0) / 1000.0f;
 		draw_hud(game, frame_ms, dt * 1000.0f);
 
-		GX_DrawDone();
-		fb_index ^= 1;
-		GX_CopyDisp(xfb[fb_index], GX_TRUE);
-		VIDEO_SetNextFramebuffer(xfb[fb_index]);
-		VIDEO_Flush();
-		VIDEO_WaitVSync();
+		end_frame();
 	}
 
 	WPAD_Shutdown();
