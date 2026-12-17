@@ -11,13 +11,13 @@ include $(DEVKITPPC)/wii_rules
 
 TARGET   := wiikubb
 BUILD    := build
-SOURCES  := source
+SOURCES  := source lib/bullet
 DATA     := data
-INCLUDES := include
+INCLUDES := include lib/bullet
 
-CFLAGS   = -g -O2 -Wall $(MACHDEP) $(INCLUDE)
+CFLAGS   = -g -O2 -Wall -DBT_NO_PROFILE=1 -ffunction-sections -fdata-sections $(MACHDEP) $(INCLUDE)
 CXXFLAGS = $(CFLAGS)
-LDFLAGS  = -g $(MACHDEP) -Wl,-Map,$(notdir $@).map
+LDFLAGS  = -g $(MACHDEP) -Wl,--gc-sections -Wl,-Map,$(notdir $@).map
 
 LIBS    := -lwiiuse -lbte -logc -lm
 LIBDIRS :=

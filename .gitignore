@@ -3,3 +3,4 @@ dist/
 *.elf
 *.dol
 *.map
+build-host/

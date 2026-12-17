@@ -1,0 +1,407 @@
+/*
+ * Wii Kubb - Step 2: playable 1v1 with Bullet Physics.
+ *
+ * Controls (the attacking team's controller, see port_for_team):
+ *   GameCube: stick left/right = aim, stick up/down = arc (higher/flatter),
+ *             L / R triggers = walk along your baseline,
+ *             A = start power meter, A again = throw, START = quit
+ *   Wiimote (held upright): D-pad left/right = aim, D-pad up/down = arc,
+ *             - / + = walk along your baseline,
+ *             A = start power meter, A again = throw, HOME = quit
+ *
+ * Mirrored concepts (kass rule 10):
+ *   - Team vs port: TEAM_A uses port 1, TEAM_B uses port 2. If nothing is
+ *     plugged into port 2, port 1 plays both teams (pass the controller).
+ *   - Left vs right: inputs are "thrower's right" and game.cpp converts to
+ *     world x per team, so right always means right on screen.
+ */
+#include <gccore.h>
+#include <wiiuse/wpad.h>
+#include <ogc/lwp_watchdog.h>
+#include <math.h>
+#include <malloc.h>
+#include <stdlib.h>
+#include <string.h>
+#include "game.hpp"
+
+#define FIFO_SIZE (256 * 1024)
+
+static GXRModeObj *rmode;
+static void *xfb[2];
+static int fb_index;
+static Mtx view;
+static Mtx44 proj3d;
+static void *scene_dl;
+static u32 scene_dl_size;
+
+static const u8 TEAM_COLOR[2][3] = { { 220, 60, 50 }, { 50, 110, 230 } }; /* A red, B blue */
+
+/* ---------- drawing helpers ---------- */
+
+static inline void vtx(f32 x, f32 y, f32 z, u8 r, u8 g, u8 b, u8 a = 255) {
+	GX_Position3f32(x, y, z);
+	GX_Color4u8(r, g, b, a);
+}
+static inline u8 shade(u8 c, f32 k) { return (u8)(c * k); }
+
+/* Box centred on the origin of the current model matrix, with baked face shading. */
+static void box(f32 w, f32 h, f32 d, u8 r, u8 g, u8 b) {
+	f32 x0 = -w / 2, x1 = w / 2, y0 = -h / 2, y1 = h / 2, z0 = -d / 2, z1 = d / 2;
+	const f32 k[6] = { 1.0f, 0.45f, 0.80f, 0.70f, 0.60f, 0.90f };
+	GX_Begin(GX_QUADS, GX_VTXFMT0, 24);
+	vtx(x0, y1, z0, r, g, b); vtx(x1, y1, z0, r, g, b); vtx(x1, y1, z1, r, g, b); vtx(x0, y1, z1, r, g, b);
+	u8 R = shade(r, k[1]), G = shade(g, k[1]), B = shade(b, k[1]);
+	vtx(x0, y0, z1, R, G, B); vtx(x1, y0, z1, R, G, B); vtx(x1, y0, z0, R, G, B); vtx(x0, y0, z0, R, G, B);
+	R = shade(r, k[2]); G = shade(g, k[2]); B = shade(b, k[2]);
+	vtx(x0, y1, z1, R, G, B); vtx(x1, y1, z1, R, G, B); vtx(x1, y0, z1, R, G, B); vtx(x0, y0, z1, R, G, B);
+	R = shade(r, k[3]); G = shade(g, k[3]); B = shade(b, k[3]);
+	vtx(x1, y1, z0, R, G, B); vtx(x0, y1, z0, R, G, B); vtx(x0, y0, z0, R, G, B); vtx(x1, y0, z0, R, G, B);
+	R = shade(r, k[4]); G = shade(g, k[4]); B = shade(b, k[4]);
+	vtx(x1, y1, z1, R, G, B); vtx(x1, y1, z0, R, G, B); vtx(x1, y0, z0, R, G, B); vtx(x1, y0, z1, R, G, B);
+	R = shade(r, k[5]); G = shade(g, k[5]); B = shade(b, k[5]);
+	vtx(x0, y1, z0, R, G, B); vtx(x0, y1, z1, R, G, B); vtx(x0, y0, z1, R, G, B); vtx(x0, y0, z0, R, G, B);
+	GX_End();
+}
+
+/* 8-sided prism along Y, for batons. */
+static void cylinder(f32 r, f32 h, u8 cr, u8 cg, u8 cb) {
+	const int N = 8;
+	GX_Begin(GX_QUADS, GX_VTXFMT0, N * 4);
+	for (int i = 0; i < N; i++) {
+		f32 a0 = i * 2 * M_PI / N, a1 = (i + 1) * 2 * M_PI / N;
+		f32 k = 0.6f + 0.4f * fabsf(cosf((a0 + a1) / 2 - 0.8f));
+		u8 R = shade(cr, k), G = shade(cg, k), B = shade(cb, k);
+		vtx(r * cosf(a0), -h / 2, r * sinf(a0), R, G, B);
+		vtx(r * cosf(a1), -h / 2, r * sinf(a1), R, G, B);
+		vtx(r * cosf(a1), h / 2, r * sinf(a1), R, G, B);
+		vtx(r * cosf(a0), h / 2, r * sinf(a0), R, G, B);
+	}
+	GX_End();
+	for (int s = -1; s <= 1; s += 2) {
+		GX_Begin(GX_TRIANGLEFAN, GX_VTXFMT0, N);
+		for (int i = 0; i < N; i++) {
+			f32 a = i * 2 * M_PI / N;
+			vtx(r * cosf(a), s * h / 2, r * sinf(a), shade(cr, 0.85f), shade(cg, 0.85f), shade(cb, 0.85f));
+		}
+		GX_End();
+	}
+}
+
+static void flat_quad(f32 x0, f32 z0, f32 x1, f32 z1, f32 y, u8 r, u8 g, u8 b, u8 a = 255) {
+	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+	vtx(x0, y, z0, r, g, b, a); vtx(x1, y, z0, r, g, b, a); vtx(x1, y, z1, r, g, b, a); vtx(x0, y, z1, r, g, b, a);
+	GX_End();
+}
+
+static void load_model(const Pose &p) {
+	Mtx m, mv;
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 4; c++) m[r][c] = p.m[r][c];
+	guMtxConcat(view, m, mv);
+	GX_LoadPosMtxImm(mv, GX_PNMTX0);
+}
+
+static void load_world() { GX_LoadPosMtxImm(view, GX_PNMTX0); }
+
+/* Lawn and pitch lines never move: recorded once into a display list (perf P1). */
+static void draw_static_scene() {
+	const f32 L = PITCH_HALF_LEN, W = PITCH_HALF_WID, line = 0.04f;
+	flat_quad(-8, -11, 8, 11, 0.000f, 52, 110, 44);
+	flat_quad(-W, -L, W, L, 0.002f, 70, 145, 60);
+	flat_quad(-W, -L, -W + line, L, 0.004f, 240, 240, 240);
+	flat_quad(W - line, -L, W, L, 0.004f, 240, 240, 240);
+	flat_quad(-W, -L, W, -L + line, 0.004f, 240, 240, 240);
+	flat_quad(-W, L - line, W, L, 0.004f, 240, 240, 240);
+	flat_quad(-W, -line / 2, W, line / 2, 0.004f, 240, 240, 240);
+}
+
+static void build_scene_display_list() {
+	const u32 cap = 16 * 1024;
+	scene_dl = memalign(32, cap);
+	memset(scene_dl, 0, cap);
+	DCInvalidateRange(scene_dl, cap);
+	GX_BeginDispList(scene_dl, cap);
+	draw_static_scene();
+	scene_dl_size = GX_EndDispList();
+}
+
+/* ---------- video setup ---------- */
+
+static void init_video() {
+	VIDEO_Init();
+	rmode = VIDEO_GetPreferredMode(NULL);
+	xfb[0] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+	xfb[1] = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+	VIDEO_Configure(rmode);
+	VIDEO_SetNextFramebuffer(xfb[0]);
+	VIDEO_SetBlack(FALSE);
+	VIDEO_Flush();
+	VIDEO_WaitVSync();
+	if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
+
+	void *gp_fifo = memalign(32, FIFO_SIZE);
+	memset(gp_fifo, 0, FIFO_SIZE);
+	GX_Init(gp_fifo, FIFO_SIZE);
+
+	GXColor sky = { 140, 190, 235, 255 };
+	GX_SetCopyClear(sky, 0x00ffffff);
+	GX_SetViewport(0, 0, rmode->fbWidth, rmode->efbHeight, 0, 1);
+	f32 yscale = GX_GetYScaleFactor(rmode->efbHeight, rmode->xfbHeight);
+	u32 xfbHeight = GX_SetDispCopyYScale(yscale);
+	GX_SetScissor(0, 0, rmode->fbWidth, rmode->efbHeight);
+	GX_SetDispCopySrc(0, 0, rmode->fbWidth, rmode->efbHeight);
+	GX_SetDispCopyDst(rmode->fbWidth, xfbHeight);
+	GX_SetCopyFilter(rmode->aa, rmode->sample_pattern, GX_TRUE, rmode->vfilter);
+	GX_SetFieldMode(rmode->field_rendering, ((rmode->viHeight == 2 * rmode->xfbHeight) ? GX_ENABLE : GX_DISABLE));
+	GX_SetPixelFmt(rmode->aa ? GX_PF_RGB565_Z16 : GX_PF_RGB8_Z24, GX_ZC_LINEAR);
+	GX_SetCullMode(GX_CULL_NONE);
+	GX_CopyDisp(xfb[0], GX_TRUE);
+	GX_SetDispCopyGamma(GX_GM_1_0);
+
+	GX_ClearVtxDesc();
+	GX_SetVtxDesc(GX_VA_POS, GX_DIRECT);
+	GX_SetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+	GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+
+	GX_SetNumChans(1);
+	GX_SetNumTexGens(0);
+	GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHTNULL, GX_DF_NONE, GX_AF_NONE);
+	GX_SetNumTevStages(1);
+	GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+	GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
+	GX_SetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_CLEAR);
+	GX_SetColorUpdate(GX_TRUE);
+
+	f32 aspect = (CONF_GetAspectRatio() == CONF_ASPECT_16_9) ? 16.0f / 9.0f : 4.0f / 3.0f;
+	guPerspective(proj3d, 45, aspect, 0.05f, 100.0f);
+}
+
+/* ---------- input ---------- */
+
+static u32 gc_mask;
+
+static bool port_connected(int port) {
+	u32 type;
+	return ((gc_mask >> port) & 1) || WPAD_Probe(port, &type) == WPAD_ERR_NONE;
+}
+
+static int port_for_team(int team) {
+	if (team == TEAM_B && !port_connected(1)) return 0; /* one controller: pass it around */
+	return team;
+}
+
+static Input read_input(int port) {
+	Input in = { 0, 0, 0, false };
+	s8 sx = PAD_StickX(port), sy = PAD_StickY(port);
+	u32 gh = PAD_ButtonsHeld(port), gd = PAD_ButtonsDown(port);
+	u32 wh = WPAD_ButtonsHeld(port), wd = WPAD_ButtonsDown(port);
+	if (abs(sx) > 18) in.aim_axis += sx / 100.0f;
+	if (abs(sy) > 18) in.arc_axis += sy / 100.0f;
+	if (gh & PAD_TRIGGER_L) in.move_axis -= 1;
+	if (gh & PAD_TRIGGER_R) in.move_axis += 1;
+	if (wh & WPAD_BUTTON_LEFT) in.aim_axis -= 1;
+	if (wh & WPAD_BUTTON_RIGHT) in.aim_axis += 1;
+	if (wh & WPAD_BUTTON_UP) in.arc_axis += 1;
+	if (wh & WPAD_BUTTON_DOWN) in.arc_axis -= 1;
+	if (wh & WPAD_BUTTON_MINUS) in.move_axis -= 1;
+	if (wh & WPAD_BUTTON_PLUS) in.move_axis += 1;
+	in.press_a = (gd & PAD_BUTTON_A) || (wd & WPAD_BUTTON_A);
+	if (in.aim_axis > 1) in.aim_axis = 1;
+	if (in.aim_axis < -1) in.aim_axis = -1;
+	if (in.arc_axis > 1) in.arc_axis = 1;
+	if (in.arc_axis < -1) in.arc_axis = -1;
+	return in;
+}
+
+/* ---------- camera ---------- */
+
+static guVector cam_eye = { 0, 3, -7 }, cam_at = { 0, 0, 0 };
+
+static void lerp_vec(guVector &a, const guVector &b, f32 k) {
+	a.x += (b.x - a.x) * k; a.y += (b.y - a.y) * k; a.z += (b.z - a.z) * k;
+}
+
+static void update_camera(const KubbGame &g, f32 t) {
+	guVector eye, at;
+	V3 h = g.aim_heading();
+	f32 k = 0.12f;
+	if (g.phase == PH_FLIGHT && g.active_baton()) {
+		V3 b = g.position(g.active_baton());
+		eye.x = b.x - h.x * 2.8f; eye.y = 1.4f; eye.z = b.z - h.z * 2.8f;
+		at.x = b.x + h.x * 2; at.y = 0.2f; at.z = b.z + h.z * 2;
+		k = 0.08f;
+	} else if (g.phase == PH_GAME_OVER) {
+		eye.x = sinf(t * 0.3f) * 6; eye.y = 3; eye.z = cosf(t * 0.3f) * 6;
+		at.x = 0; at.y = 0.2f; at.z = 0;
+		k = 0.03f;
+	} else {
+		V3 rp = g.release_point();
+		eye.x = rp.x - h.x * 2.2f; eye.y = 1.5f; eye.z = rp.z - h.z * 2.2f;
+		at.x = rp.x + h.x * 7; at.y = 0; at.z = rp.z + h.z * 7;
+	}
+	lerp_vec(cam_eye, eye, k);
+	lerp_vec(cam_at, at, k);
+	guVector up = { 0, 1, 0 };
+	guLookAt(view, &cam_eye, &up, &cam_at);
+}
+
+/* ---------- scene ---------- */
+
+static void draw_piece(const KubbGame &g, const Piece &p, bool king) {
+	if (!p.active) return;
+	load_model(g.pose(p.body));
+	if (king) {
+		box(p.w, p.h, p.w, 225, 185, 120);
+		/* crown band, drawn in the same model space */
+		Pose cp = g.pose(p.body);
+		for (int r = 0; r < 3; r++) cp.m[r][3] += cp.m[r][1] * (p.h / 2 + 0.02f);
+		load_model(cp);
+		box(p.w * 0.6f, 0.04f, p.w * 0.6f, 150, 105, 55);
+	} else {
+		box(p.w, p.h, p.w, 205, 165, 105);
+	}
+}
+
+/* Dotted line along the aim on the grass. Shows direction only, not where it lands. */
+static void draw_aim_guide(const KubbGame &g) {
+	V3 rp = g.release_point(), h = g.aim_heading();
+	const u8 *c = TEAM_COLOR[g.attacker];
+	load_world();
+	for (int i = 1; i <= 12; i++) {
+		f32 d = 0.3f + i * 0.35f;
+		f32 x = rp.x + h.x * d, z = rp.z + h.z * d;
+		flat_quad(x - 0.03f, z - 0.03f, x + 0.03f, z + 0.03f, 0.006f, c[0], c[1], c[2], 200);
+	}
+}
+
+/* ---------- HUD (2D, 640x480 virtual) ---------- */
+
+static void hud_rect(f32 x, f32 y, f32 w, f32 h, u8 r, u8 g, u8 b, u8 a = 255) {
+	GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
+	vtx(x, y, 0, r, g, b, a); vtx(x + w, y, 0, r, g, b, a);
+	vtx(x + w, y + h, 0, r, g, b, a); vtx(x, y + h, 0, r, g, b, a);
+	GX_End();
+}
+
+static void draw_hud(const KubbGame &g, f32 frame_ms, f32 budget_ms) {
+	Mtx44 ortho;
+	Mtx id;
+	guOrtho(ortho, 0, 479, 0, 639, 0, 300);
+	GX_LoadProjectionMtx(ortho, GX_ORTHOGRAPHIC);
+	guMtxIdentity(id);
+	guMtxTransApply(id, id, 0, 0, -50);
+	GX_LoadPosMtxImm(id, GX_PNMTX0);
+	GX_SetZMode(GX_FALSE, GX_ALWAYS, GX_FALSE);
+
+	/* Team panels: TEAM_A top-left, TEAM_B top-right. Kubbs left standing below each. */
+	for (int t = 0; t < NUM_TEAMS; t++) {
+		const u8 *c = TEAM_COLOR[t];
+		f32 x = (t == TEAM_A) ? 40 : 600 - 110;
+		bool att = (g.attacker == t);
+		if (att) hud_rect(x - 4, 26, 118, 52, 255, 255, 255, 220);
+		hud_rect(x, 30, 110, 22, c[0], c[1], c[2]);
+		for (int i = 0; i < KUBBS_PER_TEAM; i++) {
+			bool up = g.kubbs[t][i].active && !g.kubbs[t][i].toppled;
+			hud_rect(x + 4 + i * 21, 56, 14, 18, up ? 205 : 60, up ? 165 : 50, up ? 105 : 40);
+		}
+	}
+
+	/* Batons left for the attacker, bottom-left. */
+	const u8 *ac = TEAM_COLOR[g.attacker];
+	for (int i = 0; i < g.batons_left; i++) hud_rect(44 + i * 16, 400, 8, 40, ac[0], ac[1], ac[2]);
+
+	/* Arc indicator: small bar bottom-left above batons. */
+	f32 arc01 = (g.arc - ARC_MIN) / (ARC_MAX - ARC_MIN);
+	hud_rect(44, 380, 100, 8, 40, 40, 40, 180);
+	hud_rect(44, 380, 100 * arc01, 8, 240, 240, 240);
+
+	/* Power meter, bottom-right. */
+	if (g.phase == PH_METER || g.phase == PH_AIM) {
+		hud_rect(570, 290, 26, 154, 30, 30, 30, 200);
+		f32 m = (g.phase == PH_METER) ? g.meter : 0;
+		hud_rect(573, 293 + 148 * (1 - m), 20, 148 * m, (u8)(80 + 175 * m), (u8)(220 - 140 * m), 60);
+	}
+
+	if (g.phase == PH_TURN_CHANGE) {
+		const u8 *nc = TEAM_COLOR[1 - g.attacker];
+		hud_rect(0, 210, 640, 60, nc[0], nc[1], nc[2], 170);
+	}
+	if (g.phase == PH_GAME_OVER) {
+		const u8 *wc = TEAM_COLOR[g.winner];
+		hud_rect(0, 0, 640, 480, wc[0], wc[1], wc[2], 90);
+		/* King icon in the middle; crossed out if the loser toppled it early. */
+		hud_rect(300, 180, 40, 100, 225, 185, 120);
+		hud_rect(310, 165, 20, 15, 150, 105, 55);
+		if (g.result == RESULT_KING_EARLY) {
+			hud_rect(260, 225, 120, 10, 30, 30, 30);
+		}
+	}
+
+	/* Frame-time meter (perf P6): bar length = CPU ms this frame, white tick = frame budget. */
+	f32 px = 6.0f; /* pixels per ms */
+	hud_rect(40, 455, budget_ms * px, 6, 40, 40, 40, 160);
+	hud_rect(40, 455, frame_ms * px, 6, frame_ms > budget_ms ? 255 : 80, frame_ms > budget_ms ? 60 : 230, 80);
+	hud_rect(40 + budget_ms * px, 451, 2, 14, 255, 255, 255);
+}
+
+int main(int argc, char **argv) {
+	init_video();
+	PAD_Init();
+	WPAD_Init();
+	build_scene_display_list();
+
+	static KubbGame game;  /* static: Bullet world lives for the whole run */
+	const f32 dt = (VIDEO_GetCurrentTvMode() == VI_PAL) ? 1.0f / 50.0f : 1.0f / 60.0f;
+	f32 t = 0, frame_ms = 0;
+
+	for (;;) {
+		u64 t0 = gettime();
+		gc_mask = PAD_ScanPads();
+		WPAD_ScanPads();
+
+		bool quit = false;
+		for (int i = 0; i < 4; i++) {
+			if (PAD_ButtonsDown(i) & PAD_BUTTON_START) quit = true;
+			if (WPAD_ButtonsDown(i) & WPAD_BUTTON_HOME) quit = true;
+		}
+		if (quit) break;
+
+		int team = (game.phase == PH_GAME_OVER) ? TEAM_A : game.attacker;
+		Input in = read_input(port_for_team(team));
+		if (game.phase == PH_GAME_OVER && !in.press_a) in = read_input(port_for_team(TEAM_B));
+		game.input(in, dt);
+		game.step(dt);
+		t += dt;
+
+		update_camera(game, t);
+		GX_LoadProjectionMtx(proj3d, GX_PERSPECTIVE);
+		GX_SetZMode(GX_TRUE, GX_LEQUAL, GX_TRUE);
+		load_world();
+		GX_CallDispList(scene_dl, scene_dl_size);
+
+		for (int tm = 0; tm < NUM_TEAMS; tm++)
+			for (int i = 0; i < KUBBS_PER_TEAM; i++) draw_piece(game, game.kubbs[tm][i], false);
+		draw_piece(game, game.king, true);
+		for (int i = 0; i < MAX_BATONS; i++) {
+			const Piece &b = game.batons[i];
+			if (!b.active) continue;
+			load_model(game.pose(b.body));
+			cylinder(BATON_R, BATON_LEN, 190, 150, 95);
+		}
+		if (game.phase == PH_AIM || game.phase == PH_METER) draw_aim_guide(game);
+
+		frame_ms = ticks_to_microsecs(gettime() - t0) / 1000.0f;
+		draw_hud(game, frame_ms, dt * 1000.0f);
+
+		GX_DrawDone();
+		fb_index ^= 1;
+		GX_CopyDisp(xfb[fb_index], GX_TRUE);
+		VIDEO_SetNextFramebuffer(xfb[fb_index]);
+		VIDEO_Flush();
+		VIDEO_WaitVSync();
+	}
+
+	WPAD_Shutdown();
+	return 0;
+}
