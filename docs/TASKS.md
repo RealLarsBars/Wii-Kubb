@@ -8,7 +8,7 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 | ID | Item | Implemented | Built | Tested | Confirmed by Alex |
 |----|------|-------------|-------|--------|-------------------|
-| T1 | Makefile + `make package` SD card folder (`apps/wiikubb`) | Yes, 2026-12-17 | No: toolchain blocked (see notes) | No | No |
+| T1 | Makefile + `make package` SD card folder (`apps/wiikubb`), GitHub build | Yes, 2026-12-17 | Pending: GitHub build | No | No |
 | T2 | 3D pitch: grass, lines, 10 baseline kubbs, king | Yes, 2026-12-17 | No | No | No |
 | T3 | GameCube controller input (ports 1-4): camera, A light, START exits | Yes, 2026-12-17 | No | No | No |
 | T4 | Wiimote input (1-4): camera, A light, HOME exits | Yes, 2026-12-17 | No | No | No |
@@ -18,6 +18,7 @@ Priority: performance, then core features, then cosmetic / quality of life.
 - 2026-12-17: devkitPro package host `pkg.devkitpro.org` is blocked by this
   environment's network settings and Docker Hub returned 429 (rate limit), so
   nothing has been compiled yet.
+- 2026-12-17 18:59 UTC Alex chose "Build on GitHub for now" on the build-method card (exception to rule 8).
 
 ## Performance ideas
 

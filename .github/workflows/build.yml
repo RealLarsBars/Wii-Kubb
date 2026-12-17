@@ -1,0 +1,23 @@
+# Builds the Wii app with the official devkitPro image and uploads the SD card folder.
+# Alex approved GitHub builds on 2026-12-17 because the toolchain download is blocked
+# in the command-line build environment (exception to kass rule 8).
+name: Build Wii app
+
+on:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and package
+        run: make package
+      - name: Upload SD card folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: wiikubb-sd-card
+          path: dist/
