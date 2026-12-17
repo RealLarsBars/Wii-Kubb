@@ -8,10 +8,10 @@ Priority: performance, then core features, then cosmetic / quality of life.
 
 | ID | Item | Implemented | Built | Tested | Confirmed by Alex |
 |----|------|-------------|-------|--------|-------------------|
-| T1 | Makefile + `make package` SD card folder (`apps/wiikubb`), GitHub build | Yes, 2026-12-17 | Pending: GitHub build | No | No |
-| T2 | 3D pitch: grass, lines, 10 baseline kubbs, king | Yes, 2026-12-17 | No | No | No |
-| T3 | GameCube controller input (ports 1-4): camera, A light, START exits | Yes, 2026-12-17 | No | No | No |
-| T4 | Wiimote input (1-4): camera, A light, HOME exits | Yes, 2026-12-17 | No | No | No |
+| T1 | Makefile + `make package` SD card folder (`apps/wiikubb`), GitHub build | Yes, 2026-12-17 | Yes, [GitHub run 50132579748](https://github.com/RealLarsBars/Wii-Kubb/actions/runs/50132579748), commit 86cb2de, no compiler warnings (-Wall) | Build only; `make package` produced boot.dol, meta.xml, icon.png | No |
+| T2 | 3D pitch: grass, lines, 10 baseline kubbs, king | Yes, 2026-12-17 | Yes, GitHub run 50132579748 | No: needs real Wii | No |
+| T3 | GameCube controller input (ports 1-4): camera, A light, START exits | Yes, 2026-12-17 | Yes, GitHub run 50132579748 | No: needs real Wii | No |
+| T4 | Wiimote input (1-4): camera, A light, HOME exits | Yes, 2026-12-17 | Yes, GitHub run 50132579748 | No: needs real Wii | No |
 | T5 | Homebrew Channel icon + meta.xml | Yes, 2026-12-17 | n/a | Icon rendered and viewed in container | No |
 
 ### Notes
